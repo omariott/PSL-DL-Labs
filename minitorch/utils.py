@@ -5,7 +5,83 @@ minitorch.utils
 
 import numpy as np
 
+def im2col(x, k, pad=0):
+    """Put every k x k window of a batch of images in a row of a matrix (stride 1).
 
+    Used in the FORWARD pass of a convolution: with the windows as rows, all
+    filters can be applied to all windows with a single matrix product.
+
+    Arguments
+        x   : (N, C, H, W) batch of N images with C channels, height H, width W.
+        k   : window size; each window is k x k and spans all C channels.
+        pad : number of zeros added on each side of the height and of the width
+              before taking windows.
+
+    Returns
+        cols : (N * H_out * W_out, C * k * k), where
+               H_out = H + 2*pad - k + 1 and W_out = W + 2*pad - k + 1
+               are the numbers of window positions along the height and width.
+
+    Layout
+        Row (n * H_out + i) * W_out + j is the window at output position (i, j)
+        of image n: images first, then output rows, then output columns.
+        Within a row, entry (c * k + a) * k + b is channel c, row a, column b of
+        the window. This is the order of weight.reshape(F, -1) for a weight of
+        shape (F, C, k, k), so cols @ weight.reshape(F, -1).T applies every
+        filter to every window.
+
+    Example: x of shape (2, 3, 6, 6), k=3, pad=1 gives H_out = W_out = 6 and
+    cols of shape (2 * 6 * 6, 3 * 3 * 3) = (72, 27).
+    """
+    assert x.ndim == 4, f"x must have shape (N, C, H, W), got {x.shape}"
+    N, C, H, W = x.shape
+    H_out, W_out = H + 2 * pad - k + 1, W + 2 * pad - k + 1
+    assert H_out > 0 and W_out > 0, f"a {k}x{k} window does not fit in a {H}x{W} image with padding {pad}"
+    xp = np.pad(x, ((0, 0), (0, 0), (pad, pad), (pad, pad)))
+    cols = np.empty((N, C, k, k, H_out, W_out), dtype=x.dtype)
+    for a in range(k):
+        for b in range(k):
+            cols[:, :, a, b] = xp[:, :, a:a + H_out, b:b + W_out]
+    return cols.transpose(0, 4, 5, 1, 2, 3).reshape(N * H_out * W_out, C * k * k)
+
+
+def col2im(cols, x_shape, k, pad=0):
+    """Put the rows of a matrix back into a batch of images, adding up overlaps.
+
+    Used in the BACKWARD pass of a convolution: it takes the gradient with
+    respect to the columns built by im2col in the forward pass and turns it into
+    the gradient with respect to the input images. A pixel that belongs to
+    several windows receives the SUM of the values of all the windows that
+    contain it.
+
+    Arguments
+        cols    : (N * H_out * W_out, C * k * k), one row per window, in the
+                  layout produced by im2col.
+        x_shape : (N, C, H, W), the shape of the batch of images to build (the
+                  shape of the input given to im2col, not the shape of cols).
+        k       : window size.
+        pad     : padding, as in the matching call to im2col. The padded border
+                  is discarded, so the result has shape x_shape.
+
+    Returns
+        An array of shape x_shape.
+
+    Example: x_shape = (2, 3, 6, 6), k=3, pad=1 expects cols of shape (72, 27)
+    and returns an array of shape (2, 3, 6, 6).
+    """
+    assert len(x_shape) == 4, f"x_shape must be (N, C, H, W), got {x_shape}"
+    N, C, H, W = x_shape
+    H_out, W_out = H + 2 * pad - k + 1, W + 2 * pad - k + 1
+    expected = (N * H_out * W_out, C * k * k)
+    assert cols.shape == expected, (
+        f"cols should have shape (N*H_out*W_out, C*k*k) = {expected} "
+        f"for x_shape={x_shape}, k={k}, pad={pad}, got {cols.shape}")
+    cols = cols.reshape(N, H_out, W_out, C, k, k).transpose(0, 3, 4, 5, 1, 2)
+    xp = np.zeros((N, C, H + 2 * pad, W + 2 * pad), dtype=cols.dtype)
+    for a in range(k):
+        for b in range(k):
+            xp[:, :, a:a + H_out, b:b + W_out] += cols[:, :, a, b]
+    return xp[:, :, pad:pad + H, pad:pad + W]
 
 def numerical_gradient(f, x, h=1e-5):
     """Estimate the gradient of f at x numerically, using central differences.

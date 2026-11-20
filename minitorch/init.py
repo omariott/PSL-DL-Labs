@@ -19,4 +19,4 @@ def kaiming_normal_(param):
     fan_in is the number of inputs of the layer: param.shape[1] for a weight of shape
     (out_features, in_features). Returns nothing.
     """
-    ...
+    normal_(param, std=np.sqrt(2.0 / np.prod(param.shape[1:])))

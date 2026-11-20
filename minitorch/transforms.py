@@ -49,9 +49,11 @@ class RandomCrop:
         """
         n, h, w = x.shape
         p = self.padding
-        padded = ...
-        corner_tops = ...
-        corner_lefts = ...
+        padded = np.pad(x, ((0, 0), (p, p), (p, p)))        # zeros around every image, same dtype as x
+        corner_tops = np.random.randint(0, h + 2 * p - self.size + 1, size=n)
+        corner_lefts = np.random.randint(0, w + 2 * p - self.size + 1, size=n)
         out = np.empty((n, self.size, self.size), dtype=x.dtype)
-        ...                 #put cropped images in out
+        for i in range(n):                                  # put cropped images in out
+            top, left = corner_tops[i], corner_lefts[i]
+            out[i] = padded[i, top:top + self.size, left:left + self.size]
         return out

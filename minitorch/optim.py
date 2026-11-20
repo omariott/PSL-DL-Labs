@@ -12,19 +12,24 @@ class SGD:
     With momentum > 0, each parameter keeps a velocity v, an array of its shape that starts
     at zero. At every step, v = momentum * v + grad and the parameter moves by -lr * v.
     With momentum = 0 this is plain gradient descent, as in Lab 5.
+
+    weight_decay (lambda) adds lambda * p.data to the gradient of every parameter before the
+    momentum update, which minimizes loss + lambda / 2 * ||parameters||^2. p.grad itself is
+    not modified.
     """
 
     def __init__(self, parameters, lr, momentum=0.0, weight_decay=0.0):
         self.parameters = list(parameters)
         self.lr = lr
         self.momentum = momentum
+        self.weight_decay = weight_decay
         self.velocities = [np.zeros_like(p.data) for p in self.parameters]
 
     def step(self):
         """Update every parameter in place."""
         for p, v in zip(self.parameters, self.velocities):
             v *= self.momentum
-            v += p.grad
+            v += p.grad + self.weight_decay * p.data
             p.data -= self.lr * v
 
     def zero_grad(self):

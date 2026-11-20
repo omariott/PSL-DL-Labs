@@ -5,6 +5,7 @@ minitorch.layer
 import numpy as np
 
 from .module import Buffer, Module, Parameter
+from .utils import im2col, col2im
 
 
 class Linear(Module):
@@ -46,6 +47,47 @@ class Linear(Module):
         self.bias.grad += grad.sum(0)
         return grad @ self.weight
 
+
+class Conv2d(Module):
+    def __init__(self, in_channels, out_channels, kernel_size, padding=0):
+        self.k, self.pad = kernel_size, padding
+        scale = np.sqrt(2 / (in_channels * kernel_size ** 2))      # He init, fan_in = C * k * k
+        self.weight = Parameter(np.random.randn(out_channels, in_channels, kernel_size, kernel_size) * scale)
+        self.bias = Parameter(np.zeros(out_channels))
+        self.cache = None                  # saved by forward, read by backward
+ 
+    def parameters(self):
+        return [self.weight, self.bias]
+ 
+    def forward(self, x):
+        raise NotImplementedError("Conv2d.forward")
+ 
+    def backward(self, grad):
+        raise NotImplementedError("Conv2d.backward")
+ 
+def upsample2(a):
+    return a.repeat(2, axis=2).repeat(2, axis=3)
+
+class MaxPool2d(Module):
+    def __init__(self):
+        self.mask = None
+ 
+    def forward(self, x):
+        raise NotImplementedError("MaxPool2d.forward")
+ 
+    def backward(self, grad):
+        raise NotImplementedError("MaxPool2d.backward")
+ 
+ 
+class Flatten(Module):
+    def __init__(self):
+        self.shape = None
+ 
+    def forward(self, x):
+        raise NotImplementedError("Flatten.forward")
+ 
+    def backward(self, grad):
+        raise NotImplementedError("Flatten.backward")
 
 class Sigmoid(Module):
     """Elementwise sigmoid."""
@@ -163,10 +205,19 @@ class BatchNorm1d(Module):
         inv_std = 1 / sqrt(var + eps), for the provided backward.
         """
         if self.training:
-            mean, var = ... # get batch stats, and update running ones them with momentum
+            # statistics of the batch, and update of the running ones with momentum (in place)
+            mean, var = x.mean(axis=0), x.var(axis=0)
+            m = self.momentum
+            self.running_mean.data[...] = (1 - m) * self.running_mean.data + m * mean
+            self.running_var.data[...] = (1 - m) * self.running_var.data + m * var
         else:
-            mean, var = ... # we're doing inference, so simply get the running stats
-        ... # normalize batch
+            # we're doing inference, so simply use the running statistics (not updated)
+            mean, var = self.running_mean.data, self.running_var.data
+        # normalize the batch, then scale and shift
+        inv_std = 1 / np.sqrt(var + self.eps)
+        x_hat = (x - mean) * inv_std
+        self.cache = (x_hat, inv_std)
+        return self.weight.data * x_hat + self.bias.data
 
 
 
@@ -194,17 +245,17 @@ class Residual(Module):
 
     def parameters(self):
         """The Parameter objects of the wrapped module."""
-        ...
+        return self.module.parameters()
 
     def forward(self, x):
-        ...
+        return x + self.module(x)
 
     def backward(self, grad):
         """grad is the gradient of the loss with respect to the output.
 
         Returns the gradient with respect to the input.
         """
-        ...
+        return grad + self.module.backward(grad)       # the gradient sums over both paths
 
 
 

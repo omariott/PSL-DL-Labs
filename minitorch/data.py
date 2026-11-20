@@ -8,10 +8,10 @@ EMNIST_PATH = Path(__file__).resolve().parent.parent / "data" / "emnist.npz"
 
 
 def load_emnist(path=EMNIST_PATH):
-    """Load MNIST from an .npz file.
+    """Load EMNIST letters from an .npz file.
 
     Returns ((x_train, y_train), (x_test, y_test)): images as uint8 arrays of shape (N, 28, 28)
-    with values in [0, 255], labels as int64 arrays of shape (N,) with values in 0..9.
+    with values in [0, 255], labels as int64 arrays of shape (N,) with values in 0..25 (a..z).
     """
     path = Path(path)
     if not path.exists():
