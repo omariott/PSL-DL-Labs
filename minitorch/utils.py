@@ -253,3 +253,15 @@ def mean_squared_error(pred, target):
     # Hint: this is the average of the squared differences between
     # pred and target. No loops needed.
     return np.mean((pred - target) ** 2)
+
+def clip_grad_norm_(parameters, max_norm):
+    """Clip the gradients of a list of Parameters by their global norm, in place.
+
+    The global norm is the norm of all the gradients put together in one long vector:
+    sqrt(sum over every parameter p of np.sum(p.grad ** 2)). If it is larger than max_norm,
+    every p.grad is multiplied, in place, by max_norm / norm: the direction of the update is
+    kept and its length is capped at max_norm. Otherwise the gradients are left unchanged.
+
+    Returns the global norm measured before clipping (useful to monitor training).
+    """
+    ...

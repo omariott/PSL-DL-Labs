@@ -60,10 +60,26 @@ class Conv2d(Module):
         return [self.weight, self.bias]
  
     def forward(self, x):
-        raise NotImplementedError("Conv2d.forward")
- 
+        N, C, H, W = x.shape
+        F, _, k, _ = self.weight.shape
+        H_out, W_out = H + 2 * self.pad - self.k + 1, W + 2 * self.pad - self.k + 1
+        cols = im2col(x, self.k, self.pad)
+        w_flat = self.weight.reshape(F, -1)
+        out = cols @ w_flat.T + self.bias
+        out = out.reshape(N, H_out, W_out, F).transpose(0, 3, 1, 2)
+        self.cache = (cols, x.shape) 
+        return out
+
     def backward(self, grad):
-        raise NotImplementedError("Conv2d.backward")
+        cols, x_shape = self.cache
+        F, _, k, _ = self.weight.shape
+        grad_flat = grad.transpose(0, 2, 3, 1).reshape(-1, F)
+        dweight = (grad_flat.T @ cols).reshape(self.weight.shape)
+        dbias = grad_flat.sum(axis=0)
+        dx = col2im(grad_flat @ self.weight.reshape(F, -1), x_shape, self.k, self.pad)
+        self.weight.grad += dweight
+        self.bias.grad += dbias
+        return dx
  
 def upsample2(a):
     return a.repeat(2, axis=2).repeat(2, axis=3)
@@ -73,21 +89,24 @@ class MaxPool2d(Module):
         self.mask = None
  
     def forward(self, x):
-        raise NotImplementedError("MaxPool2d.forward")
+        N, C, H, W = x.shape
+        out = x.reshape(N, C, H // 2, 2, W // 2, 2).max(axis=(3, 5))
+        self.mask = (x == upsample2(out))
+        return out
  
     def backward(self, grad):
-        raise NotImplementedError("MaxPool2d.backward")
- 
+        return self.mask * upsample2(grad) 
  
 class Flatten(Module):
     def __init__(self):
         self.shape = None
  
     def forward(self, x):
-        raise NotImplementedError("Flatten.forward")
+        self.shape = x.shape
+        return x.reshape(x.shape[0], -1)
  
     def backward(self, grad):
-        raise NotImplementedError("Flatten.backward")
+        return grad.reshape(self.shape)
 
 class Sigmoid(Module):
     """Elementwise sigmoid."""

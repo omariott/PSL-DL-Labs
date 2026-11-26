@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 
 EMNIST_PATH = Path(__file__).resolve().parent.parent / "data" / "emnist.npz"
+NAMES_PATH = Path(__file__).resolve().parent.parent / "data" / "names.txt"
 
 
 def load_emnist(path=EMNIST_PATH):
@@ -19,6 +20,18 @@ def load_emnist(path=EMNIST_PATH):
     with np.load(path) as f:
         return ((f["x_train"], f["y_train"].astype(np.int64)),
                 (f["x_test"], f["y_test"].astype(np.int64)))
+
+
+def load_names(path=NAMES_PATH):
+    """Load the list of first names, one lowercase name per line of a text file.
+
+    Returns a list of strings made of the letters a..z, in the order of the file.
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found: put names.txt in the data/ folder of the repository.")
+    with open(path, encoding="utf-8") as f:
+        return [line.strip() for line in f if line.strip()]
 
 
 class DataLoader:
