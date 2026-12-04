@@ -46,7 +46,8 @@ class Embedding(Module):
 
     def forward(self, idx):
         """Rows of weight.data selected by the integer array idx. Saves what backward needs."""
-        ...
+        self.cache = idx
+        return self.weight.data[idx]
 
     def backward(self, grad):
         """grad has shape idx.shape + (embedding_dim,).
@@ -55,7 +56,8 @@ class Embedding(Module):
         times in idx receives the SUM of the gradients of all its occurrences (use np.add.at).
         The input holds integers, which have no gradient, so it returns None.
         """
-        ...
+        np.add.at(self.weight.grad, self.cache, grad)
+        return None
 
 
 # --- Vanilla RNN -----------------------------------------------------------
@@ -66,7 +68,9 @@ def rnn_step_forward(x, h_prev, w_ih, w_hh, b):
     x: (N, D), h_prev: (N, H), w_ih: (H, D), w_hh: (H, H), b: (H,).
     Returns (h, cache), with h of shape (N, H).
     """
-    ...
+    h = np.tanh(x @ w_ih.T + h_prev @ w_hh.T + b)
+    cache = (x, h_prev, h)
+    return h, cache
 
 
 def rnn_step_backward(dh, cache, w_ih, w_hh):
@@ -76,7 +80,14 @@ def rnn_step_backward(dh, cache, w_ih, w_hh):
     Returns (dx, dh_prev, dw_ih, dw_hh, db), each with the shape of the quantity it is the
     gradient of.
     """
-    ...
+    x, h_prev, h = cache
+    da = dh * (1 - h ** 2)              # through tanh: tanh'(a) = 1 - tanh(a)^2
+    dx = da @ w_ih
+    dh_prev = da @ w_hh
+    dw_ih = da.T @ x
+    dw_hh = da.T @ h_prev
+    db = da.sum(axis=0)
+    return dx, dh_prev, dw_ih, dw_hh, db
 
 
 class RNN(Module):
@@ -102,7 +113,16 @@ class RNN(Module):
 
         Saves the list of the caches of the T steps in self.cache.
         """
-        ...
+        N, T, _ = x.shape
+        h = np.zeros((N, self.hidden_size))
+        hs = np.zeros((N, T, self.hidden_size))
+        caches = []
+        for t in range(T):
+            h, cache = rnn_step_forward(x[:, t], h, self.weight_ih.data, self.weight_hh.data, self.bias.data)
+            hs[:, t] = h
+            caches.append(cache)
+        self.cache = caches
+        return hs
 
     def backward(self, grad):
         """grad: (N, T, hidden_size), the gradient of the loss with respect to every h_t.
@@ -110,10 +130,20 @@ class RNN(Module):
         Backpropagation through time: adds the gradients of the three parameters, summed over
         the steps, to their .grad and returns the gradient with respect to x, (N, T, input_size).
         """
-        ...
+        caches = self.cache
+        N, T, H = grad.shape
+        dx = np.zeros((N, T, self.weight_ih.shape[1]))
+        dh_next = np.zeros((N, H))                      # gradient arriving from step t + 1
+        for t in reversed(range(T)):
+            dx[:, t], dh_next, dw_ih, dw_hh, db = rnn_step_backward(
+                grad[:, t] + dh_next, caches[t], self.weight_ih.data, self.weight_hh.data)
+            self.weight_ih.grad += dw_ih
+            self.weight_hh.grad += dw_hh
+            self.bias.grad += db
+        return dx
 
 
-# --- LSTM ------------------------------------------------------------------
+# --- LSTM (optional) ------------------------------------------------------------------
 
 def lstm_step_forward(x, h_prev, c_prev, w_ih, w_hh, b):
     """One step of an LSTM.
@@ -129,7 +159,16 @@ def lstm_step_forward(x, h_prev, c_prev, w_ih, w_hh, b):
     Returns (h, c, cache) with cache = (x, h_prev, c_prev, i, f, o, g, c), in this order:
     the provided lstm_step_backward reads it.
     """
-    ...
+    H = h_prev.shape[1]
+    a = x @ w_ih.T + h_prev @ w_hh.T + b
+    i = sigmoid(a[:, :H])
+    f = sigmoid(a[:, H:2 * H])
+    o = sigmoid(a[:, 2 * H:3 * H])
+    g = np.tanh(a[:, 3 * H:])
+    c = f * c_prev + i * g
+    h = o * np.tanh(c)
+    cache = (x, h_prev, c_prev, i, f, o, g, c)
+    return h, c, cache
 
 
 def lstm_step_backward(dh, dc, cache, w_ih, w_hh):
@@ -182,13 +221,34 @@ class LSTM(Module):
 
         Saves the list of the caches of the T steps in self.cache.
         """
-        ...
+        N, T, _ = x.shape
+        h = np.zeros((N, self.hidden_size))
+        c = np.zeros((N, self.hidden_size))
+        hs = np.zeros((N, T, self.hidden_size))
+        caches = []
+        for t in range(T):
+            h, c, cache = lstm_step_forward(x[:, t], h, c, self.weight_ih.data, self.weight_hh.data, self.bias.data)
+            hs[:, t] = h
+            caches.append(cache)
+        self.cache = caches
+        return hs
 
     def backward(self, grad):
         """grad: (N, T, hidden_size). Same as RNN.backward, with two signals carried back in time:
         the gradient with respect to h and the gradient with respect to c.
         """
-        ...
+        caches = self.cache
+        N, T, H = grad.shape
+        dx = np.zeros((N, T, self.weight_ih.shape[1]))
+        dh_next = np.zeros((N, H))
+        dc_next = np.zeros((N, H))
+        for t in reversed(range(T)):
+            dx[:, t], dh_next, dc_next, dw_ih, dw_hh, db = lstm_step_backward(
+                grad[:, t] + dh_next, dc_next, caches[t], self.weight_ih.data, self.weight_hh.data)
+            self.weight_ih.grad += dw_ih
+            self.weight_hh.grad += dw_hh
+            self.bias.grad += db
+        return dx
 
 
 # --- GRU (optional) --------------------------------------------------------
@@ -206,7 +266,16 @@ def gru_step_forward(x, h_prev, w_ih, w_hh, b):
 
     Returns (h, cache), with h of shape (N, H).
     """
-    ...
+    H = h_prev.shape[1]
+    ax = x @ w_ih.T + b                                 # input part of the three blocks
+    a_zr = ax[:, :2 * H] + h_prev @ w_hh[:2 * H].T
+    z = sigmoid(a_zr[:, :H])
+    r = sigmoid(a_zr[:, H:])
+    rh = r * h_prev
+    n = np.tanh(ax[:, 2 * H:] + rh @ w_hh[2 * H:].T)
+    h = (1 - z) * h_prev + z * n
+    cache = (x, h_prev, z, r, rh, n)
+    return h, cache
 
 
 def gru_step_backward(dh, cache, w_ih, w_hh):
@@ -214,7 +283,23 @@ def gru_step_backward(dh, cache, w_ih, w_hh):
 
     dh: (N, H). Returns (dx, dh_prev, dw_ih, dw_hh, db).
     """
-    ...
+    x, h_prev, z, r, rh, n = cache
+    H = h_prev.shape[1]
+    dz = dh * (n - h_prev)
+    dn = dh * z
+    dh_prev = dh * (1 - z)                              # the additive path
+    da_n = dn * (1 - n ** 2)
+    drh = da_n @ w_hh[2 * H:]
+    dr = drh * h_prev
+    dh_prev += drh * r
+    da_zr = np.concatenate([dz * z * (1 - z), dr * r * (1 - r)], axis=1)
+    dh_prev += da_zr @ w_hh[:2 * H]
+    da = np.concatenate([da_zr, da_n], axis=1)          # pre-activations of the input part
+    dx = da @ w_ih
+    dw_ih = da.T @ x
+    dw_hh = np.concatenate([da_zr.T @ h_prev, da_n.T @ rh], axis=0)
+    db = da.sum(axis=0)
+    return dx, dh_prev, dw_ih, dw_hh, db
 
 
 class GRU(Module):
@@ -238,8 +323,27 @@ class GRU(Module):
 
     def forward(self, x):
         """x: (N, T, input_size). Returns the hidden states of all steps, (N, T, hidden_size)."""
-        ...
+        N, T, _ = x.shape
+        h = np.zeros((N, self.hidden_size))
+        hs = np.zeros((N, T, self.hidden_size))
+        caches = []
+        for t in range(T):
+            h, cache = gru_step_forward(x[:, t], h, self.weight_ih.data, self.weight_hh.data, self.bias.data)
+            hs[:, t] = h
+            caches.append(cache)
+        self.cache = caches
+        return hs
 
     def backward(self, grad):
         """grad: (N, T, hidden_size). Returns the gradient with respect to x, (N, T, input_size)."""
-        ...
+        caches = self.cache
+        N, T, H = grad.shape
+        dx = np.zeros((N, T, self.weight_ih.shape[1]))
+        dh_next = np.zeros((N, H))
+        for t in reversed(range(T)):
+            dx[:, t], dh_next, dw_ih, dw_hh, db = gru_step_backward(
+                grad[:, t] + dh_next, caches[t], self.weight_ih.data, self.weight_hh.data)
+            self.weight_ih.grad += dw_ih
+            self.weight_hh.grad += dw_hh
+            self.bias.grad += db
+        return dx

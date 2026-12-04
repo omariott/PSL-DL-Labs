@@ -264,4 +264,9 @@ def clip_grad_norm_(parameters, max_norm):
 
     Returns the global norm measured before clipping (useful to monitor training).
     """
-    ...
+    parameters = list(parameters)
+    norm = np.sqrt(sum(np.sum(p.grad ** 2) for p in parameters))
+    if norm > max_norm:
+        for p in parameters:
+            p.grad *= max_norm / norm
+    return norm
