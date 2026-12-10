@@ -5,21 +5,23 @@ minitorch.utils
 
 import numpy as np
 
-def im2col(x, k, pad=0):
-    """Put every k x k window of a batch of images in a row of a matrix (stride 1).
+def im2col(x, k, pad=0, stride=1):
+    """Put every k x k window of a batch of images in a row of a matrix.
 
     Used in the FORWARD pass of a convolution: with the windows as rows, all
     filters can be applied to all windows with a single matrix product.
 
     Arguments
-        x   : (N, C, H, W) batch of N images with C channels, height H, width W.
-        k   : window size; each window is k x k and spans all C channels.
-        pad : number of zeros added on each side of the height and of the width
-              before taking windows.
+        x      : (N, C, H, W) batch of N images with C channels, height H, width W.
+        k      : window size; each window is k x k and spans all C channels.
+        pad    : number of zeros added on each side of the height and of the width
+                 before taking windows.
+        stride : step between two windows, along the height and along the width
+                 (stride 2 keeps every other window position).
 
     Returns
         cols : (N * H_out * W_out, C * k * k), where
-               H_out = H + 2*pad - k + 1 and W_out = W + 2*pad - k + 1
+               H_out = (H + 2*pad - k) // stride + 1 and W_out = (W + 2*pad - k) // stride + 1
                are the numbers of window positions along the height and width.
 
     Layout
@@ -31,21 +33,23 @@ def im2col(x, k, pad=0):
         filter to every window.
 
     Example: x of shape (2, 3, 6, 6), k=3, pad=1 gives H_out = W_out = 6 and
-    cols of shape (2 * 6 * 6, 3 * 3 * 3) = (72, 27).
+    cols of shape (2 * 6 * 6, 3 * 3 * 3) = (72, 27). With stride=2, H_out = W_out = 3
+    and cols has shape (2 * 3 * 3, 27) = (18, 27).
     """
     assert x.ndim == 4, f"x must have shape (N, C, H, W), got {x.shape}"
     N, C, H, W = x.shape
-    H_out, W_out = H + 2 * pad - k + 1, W + 2 * pad - k + 1
+    H_out, W_out = (H + 2 * pad - k) // stride + 1, (W + 2 * pad - k) // stride + 1
     assert H_out > 0 and W_out > 0, f"a {k}x{k} window does not fit in a {H}x{W} image with padding {pad}"
     xp = np.pad(x, ((0, 0), (0, 0), (pad, pad), (pad, pad)))
     cols = np.empty((N, C, k, k, H_out, W_out), dtype=x.dtype)
     for a in range(k):
         for b in range(k):
-            cols[:, :, a, b] = xp[:, :, a:a + H_out, b:b + W_out]
+            # entry (a, b) of every window: one pixel every `stride` pixels, starting at (a, b)
+            cols[:, :, a, b] = xp[:, :, a:a + stride * (H_out - 1) + 1:stride, b:b + stride * (W_out - 1) + 1:stride]
     return cols.transpose(0, 4, 5, 1, 2, 3).reshape(N * H_out * W_out, C * k * k)
 
 
-def col2im(cols, x_shape, k, pad=0):
+def col2im(cols, x_shape, k, pad=0, stride=1):
     """Put the rows of a matrix back into a batch of images, adding up overlaps.
 
     Used in the BACKWARD pass of a convolution: it takes the gradient with
@@ -62,6 +66,7 @@ def col2im(cols, x_shape, k, pad=0):
         k       : window size.
         pad     : padding, as in the matching call to im2col. The padded border
                   is discarded, so the result has shape x_shape.
+        stride  : step between two windows, as in the matching call to im2col.
 
     Returns
         An array of shape x_shape.
@@ -71,16 +76,16 @@ def col2im(cols, x_shape, k, pad=0):
     """
     assert len(x_shape) == 4, f"x_shape must be (N, C, H, W), got {x_shape}"
     N, C, H, W = x_shape
-    H_out, W_out = H + 2 * pad - k + 1, W + 2 * pad - k + 1
+    H_out, W_out = (H + 2 * pad - k) // stride + 1, (W + 2 * pad - k) // stride + 1
     expected = (N * H_out * W_out, C * k * k)
     assert cols.shape == expected, (
         f"cols should have shape (N*H_out*W_out, C*k*k) = {expected} "
-        f"for x_shape={x_shape}, k={k}, pad={pad}, got {cols.shape}")
+        f"for x_shape={x_shape}, k={k}, pad={pad}, stride={stride}, got {cols.shape}")
     cols = cols.reshape(N, H_out, W_out, C, k, k).transpose(0, 3, 4, 5, 1, 2)
     xp = np.zeros((N, C, H + 2 * pad, W + 2 * pad), dtype=cols.dtype)
     for a in range(k):
         for b in range(k):
-            xp[:, :, a:a + H_out, b:b + W_out] += cols[:, :, a, b]
+            xp[:, :, a:a + stride * (H_out - 1) + 1:stride, b:b + stride * (W_out - 1) + 1:stride] += cols[:, :, a, b]
     return xp[:, :, pad:pad + H, pad:pad + W]
 
 def numerical_gradient(f, x, h=1e-5):
@@ -270,3 +275,66 @@ def clip_grad_norm_(parameters, max_norm):
         for p in parameters:
             p.grad *= max_norm / norm
     return norm
+
+
+# --- Audio features (Lab 11) ---------------------------------------------------------------------------------------
+#
+# From a waveform to a log-mel spectrogram, the input of a speech recognizer. A waveform is a 1-D array of samples,
+# here at 8 kHz (8000 samples per second), with values in [-1, 1]. It is cut into short overlapping frames, and every
+# frame becomes one row of a spectrogram: a spectrogram is stored one frame per row, as an array of shape
+# (T, n_bins), like the sequences of the previous labs. With the default settings a frame lasts 25 ms (200 samples)
+# and a new frame starts every 10 ms (80 samples), which gives 100 frames per second.
+
+def hz_to_mel(f):
+    """Mel scale: m(f) = 2595 log10(1 + f / 700) (provided)."""
+    return 2595.0 * np.log10(1.0 + np.asarray(f) / 700.0)
+
+
+def mel_to_hz(m):
+    """Inverse of hz_to_mel (provided)."""
+    return 700.0 * (10.0 ** (np.asarray(m) / 2595.0) - 1.0)
+
+
+def power_spectrogram(x, n_fft=256, win_length=200, hop_length=80):
+    """Power spectrogram P[t, k] = |X[t, k]|^2 of the 1-D waveform x (provided).
+
+    Frame t holds the samples x[t * hop_length : t * hop_length + win_length]; the frames that do not fit
+    entirely in x are dropped, so there are T = 1 + (len(x) - win_length) // hop_length frames. Every frame is
+    multiplied by a Hann window, np.hanning(win_length), and its discrete Fourier transform is computed with
+    np.fft.rfft(..., n=n_fft), which pads the frame with zeros to n_fft samples and keeps the n_fft // 2 + 1
+    frequencies from 0 to the sampling rate / 2.
+
+    Returns an array of shape (T, n_fft // 2 + 1).
+    """
+    T = 1 + (len(x) - win_length) // hop_length
+    idx = hop_length * np.arange(T)[:, None] + np.arange(win_length)     # (T, win_length): sample indices
+    frames = x[idx] * np.hanning(win_length)
+    return np.abs(np.fft.rfft(frames, n=n_fft, axis=1)) ** 2
+
+
+def mel_filterbank(n_mels, n_fft, sample_rate, f_min=0.0, f_max=None):
+    """Triangular mel filters H[m, k], an array of shape (n_mels, n_fft // 2 + 1) (provided).
+
+    The n_mels + 2 edges are evenly spaced on the mel scale between f_min and f_max (default sample_rate / 2):
+    filter m rises from 0 at edge m to 1 at edge m + 1 and falls back to 0 at edge m + 2. Column k is the
+    frequency bin k * sample_rate / n_fft of np.fft.rfft. The filters are narrow at low frequencies and wide
+    at high frequencies.
+    """
+    f_max = sample_rate / 2 if f_max is None else f_max
+    edges = mel_to_hz(np.linspace(hz_to_mel(f_min), hz_to_mel(f_max), n_mels + 2))
+    freqs = np.arange(n_fft // 2 + 1) * sample_rate / n_fft
+    left, centre, right = edges[:-2, None], edges[1:-1, None], edges[2:, None]
+    rising = (freqs - left) / (centre - left)
+    falling = (right - freqs) / (right - centre)
+    return np.maximum(0.0, np.minimum(rising, falling))
+
+
+def log_mel_spectrogram(x, sample_rate=8000, n_mels=40, n_fft=256, win_length=200, hop_length=80, eps=1e-6):
+    """Log-mel spectrogram S[t, m] = log(eps + sum_k H[m, k] P[t, k]) of the 1-D waveform x (provided).
+
+    P is the power_spectrogram of x and H the mel_filterbank(n_mels, n_fft, sample_rate). Returns an array of
+    shape (T, n_mels): one row per frame, one column per mel filter.
+    """
+    P = power_spectrogram(x, n_fft, win_length, hop_length)
+    H = mel_filterbank(n_mels, n_fft, sample_rate)
+    return np.log(eps + P @ H.T)

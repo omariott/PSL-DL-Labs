@@ -49,11 +49,13 @@ class MatMul(Module):
 
     def forward(self, A, B):
         """Returns A @ B, of shape (..., n, m). Saves what backward needs in self.cache."""
-        raise NotImplementedError("Exercise 4.1: copy matmul_forward")
+        self.cache = (A, B)
+        return A @ B
 
     def backward(self, grad):
         """grad has shape (..., n, m). Returns the pair (dA, dB), with the shapes of A and B."""
-        raise NotImplementedError("Exercise 4.1: copy matmul_backward")
+        A, B = self.cache
+        return grad @ np.swapaxes(B, -1, -2), np.swapaxes(A, -1, -2) @ grad
 
 
 class Attention(Module):
@@ -77,11 +79,18 @@ class Attention(Module):
 
         Saves the scale 1 / sqrt(d) in self.cache: the three modules save the rest.
         """
-        raise NotImplementedError("Exercise 4.1: copy attention_forward")
+        self.cache = 1 / np.sqrt(Q.shape[-1])
+        scores = self.scores_matmul(Q, np.swapaxes(K, -1, -2)) * self.cache
+        if self.causal:
+            scores = np.where(causal_mask(scores.shape[-1]), scores, -1e9)
+        self.weights = self.softmax(scores)
+        return self.output_matmul(self.weights, V)
 
     def backward(self, grad):
         """grad has shape (..., T_q, d_v). Returns (dQ, dK, dV)."""
-        raise NotImplementedError("Exercise 4.1: copy attention_backward")
+        dweights, dV = self.output_matmul.backward(grad)
+        dQ, dK_T = self.scores_matmul.backward(self.softmax.backward(dweights) * self.cache)
+        return dQ, np.swapaxes(dK_T, -1, -2), dV
 
 
 def positional_encoding(n, d):
@@ -90,4 +99,9 @@ def positional_encoding(n, d):
     For m = 0, ..., d/2 - 1, with omega_m = 10000 ** (-2m / d), column 2m holds sin(omega_m * p) and
     column 2m + 1 holds cos(omega_m * p). d is even.
     """
-    raise NotImplementedError("Exercise 4.1: copy positional_encoding")
+    p = np.arange(n)[:, None]
+    omega = 10000.0 ** (-2 * np.arange(d // 2) / d)
+    pe = np.zeros((n, d))
+    pe[:, 0::2] = np.sin(p * omega)
+    pe[:, 1::2] = np.cos(p * omega)
+    return pe

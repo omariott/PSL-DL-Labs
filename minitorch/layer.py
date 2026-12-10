@@ -49,25 +49,33 @@ class Linear(Module):
 
 
 class Conv2d(Module):
-    def __init__(self, in_channels, out_channels, kernel_size, padding=0):
-        self.k, self.pad = kernel_size, padding
+    """2-D convolution of a batch of shape (N, C, H, W) with F filters of size k x k.
+
+    The output has shape (N, F, H_out, W_out), with H_out = (H + 2 * padding - k) // stride + 1 and
+    W_out likewise. With stride 2, the filters are applied at every other position: the output is
+    about half as high and half as wide.
+    """
+
+    def __init__(self, in_channels, out_channels, kernel_size, padding=0, stride=1):
+        self.k, self.pad, self.stride = kernel_size, padding, stride
         scale = np.sqrt(2 / (in_channels * kernel_size ** 2))      # He init, fan_in = C * k * k
         self.weight = Parameter(np.random.randn(out_channels, in_channels, kernel_size, kernel_size) * scale)
         self.bias = Parameter(np.zeros(out_channels))
         self.cache = None                  # saved by forward, read by backward
- 
+
     def parameters(self):
         return [self.weight, self.bias]
- 
+
     def forward(self, x):
         N, C, H, W = x.shape
         F, _, k, _ = self.weight.shape
-        H_out, W_out = H + 2 * self.pad - self.k + 1, W + 2 * self.pad - self.k + 1
-        cols = im2col(x, self.k, self.pad)
+        H_out = (H + 2 * self.pad - self.k) // self.stride + 1
+        W_out = (W + 2 * self.pad - self.k) // self.stride + 1
+        cols = im2col(x, self.k, self.pad, self.stride)
         w_flat = self.weight.reshape(F, -1)
         out = cols @ w_flat.T + self.bias
         out = out.reshape(N, H_out, W_out, F).transpose(0, 3, 1, 2)
-        self.cache = (cols, x.shape) 
+        self.cache = (cols, x.shape)
         return out
 
     def backward(self, grad):
@@ -76,7 +84,7 @@ class Conv2d(Module):
         grad_flat = grad.transpose(0, 2, 3, 1).reshape(-1, F)
         dweight = (grad_flat.T @ cols).reshape(self.weight.shape)
         dbias = grad_flat.sum(axis=0)
-        dx = col2im(grad_flat @ self.weight.reshape(F, -1), x_shape, self.k, self.pad)
+        dx = col2im(grad_flat @ self.weight.reshape(F, -1), x_shape, self.k, self.pad, self.stride)
         self.weight.grad += dweight
         self.bias.grad += dbias
         return dx
@@ -249,6 +257,56 @@ class BatchNorm1d(Module):
         return (self.weight.data * inv_std / n) * (
             n * grad - grad.sum(axis=0) - x_hat * (grad * x_hat).sum(axis=0)
         )
+
+
+class BatchNorm2d(Module):
+    """Batch normalization of a batch of feature maps x of shape (N, C, H, W) (provided).
+
+    Each channel is normalized with the mean and variance of its values over the whole batch and every
+    position (N * H * W values), then scaled and shifted, as torch.nn.BatchNorm2d. This is BatchNorm1d
+    applied to the N * H * W vectors of C channels: forward moves the channels last and flattens the
+    positions, and backward undoes it. Training and eval modes as in BatchNorm1d.
+    """
+
+    def __init__(self, num_channels, eps=1e-5, momentum=0.1):
+        self.bn = BatchNorm1d(num_channels, eps, momentum)
+        self.shape = None
+
+    def children(self):
+        return [self.bn]
+
+    def parameters(self):
+        return self.bn.parameters()
+
+    def forward(self, x):
+        N, C, H, W = self.shape = x.shape
+        out = self.bn(x.transpose(0, 2, 3, 1).reshape(-1, C))          # (N * H * W, C)
+        return out.reshape(N, H, W, C).transpose(0, 3, 1, 2)
+
+    def backward(self, grad):
+        N, C, H, W = self.shape
+        dx = self.bn.backward(grad.transpose(0, 2, 3, 1).reshape(-1, C))
+        return dx.reshape(N, H, W, C).transpose(0, 3, 1, 2)
+
+
+class FeatureMapToSequence(Module):
+    """Turn the feature maps of a CNN into a sequence of vectors, one per time step (the CRNN reshape).
+
+    The input has shape (N, C, F, T): C channels, F frequency rows and T time columns. The output has shape
+    (N, T, C * F): step t is the column t of every channel, flattened, with the channels first (entry
+    c * F + f is channel c, row f). The axis of time must be moved next to the batch BEFORE the reshape.
+    """
+
+    def __init__(self):
+        self.shape = None
+
+    def forward(self, x):
+        """x: (N, C, F, T). Returns an array of shape (N, T, C * F). Saves the shape of x."""
+        ...
+
+    def backward(self, grad):
+        """grad: (N, T, C * F). Returns the gradient with respect to x, of shape (N, C, F, T)."""
+        ...
 
 
 class Residual(Module):

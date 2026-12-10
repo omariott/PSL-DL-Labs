@@ -14,6 +14,7 @@ multiplied on the right by the transposed weight, x @ W.T + b.
 
 The step functions (rnn_step_forward, ...) work on one time step and on plain NumPy arrays.
 The modules (RNN, LSTM, GRU) loop over time and call them with the .data of their Parameters.
+Bidirectional (Lab 11) runs two of these modules over a sequence, in opposite directions.
 """
 
 import numpy as np
@@ -347,3 +348,37 @@ class GRU(Module):
             self.weight_hh.grad += dw_hh
             self.bias.grad += db
         return dx
+
+
+# --- Bidirectional ---------------------------------------------------------
+
+class Bidirectional(Module):
+    """Two recurrent layers of the same kind (RNN, LSTM or GRU) that read a sequence in opposite directions.
+
+    forward_layer reads the steps 0, 1, ..., T-1 and backward_layer reads the steps T-1, ..., 1, 0. The output
+    at step t puts side by side the hidden state of forward_layer at step t (it has read x_0 ... x_t) and the
+    hidden state of backward_layer at step t (it has read x_{T-1} ... x_t):
+
+        x: (N, T, input_size)  ->  output: (N, T, 2 * hidden_size), [forward | backward] on the last axis.
+
+    The two layers have their own parameters. No new recurrence is written: both are the layers of Lab 9.
+    """
+
+    def __init__(self, cell, input_size, hidden_size):
+        self.hidden_size = hidden_size
+        self.forward_layer = cell(input_size, hidden_size)
+        self.backward_layer = cell(input_size, hidden_size)
+
+    def children(self):
+        return [self.forward_layer, self.backward_layer]
+
+    def parameters(self):
+        return self.forward_layer.parameters() + self.backward_layer.parameters()
+
+    def forward(self, x):
+        """x: (N, T, input_size). Returns (N, T, 2 * hidden_size)."""
+        ...
+
+    def backward(self, grad):
+        """grad: (N, T, 2 * hidden_size). Returns the gradient with respect to x, (N, T, input_size)."""
+        ...

@@ -2,8 +2,8 @@ import numpy as np
 
 from minitorch.layer import Linear
 from minitorch.module import Parameter
-from minitorch.rnn import (GRU, LSTM, RNN, Embedding, gru_step_backward, gru_step_forward, lstm_step_backward,
-                           lstm_step_forward, rnn_step_backward, rnn_step_forward, sigmoid)
+from minitorch.rnn import (GRU, LSTM, RNN, Bidirectional, Embedding, gru_step_backward, gru_step_forward,
+                           lstm_step_backward, lstm_step_forward, rnn_step_backward, rnn_step_forward, sigmoid)
 from minitorch.utils import check_module, clip_grad_norm_, numerical_gradient
 
 
@@ -119,8 +119,8 @@ def test_rnn_gradients_accumulate():
         assert np.allclose(p.grad, 2 * g1), "backward must add to .grad (+=), not overwrite it"
 
 
-def test_rnn_parameter_count_of_the_slides():
-    # slide 24: D = 100, H = 256, V = 10
+def test_rnn_parameter_count_of_the_lecture():
+    # the lecture example: D = 100, H = 256, V = 10
     params = RNN(100, 256).parameters() + Linear(256, 10).parameters()
     assert sum(p.data.size for p in params) == 93_962
 
@@ -163,7 +163,7 @@ def test_lstm_step_with_provided_backward():
 def test_lstm_parameters_and_forget_bias():
     lstm = LSTM(100, 256)
     assert lstm.weight_ih.shape == (1024, 100) and lstm.weight_hh.shape == (1024, 256)
-    assert sum(p.data.size for p in lstm.parameters()) == 365_568      # slide 57
+    assert sum(p.data.size for p in lstm.parameters()) == 365_568      # as in the lecture
     assert np.allclose(lstm.bias.data[256:512], 1.0), "the forget-gate bias starts at 1"
 
 
@@ -212,7 +212,7 @@ def test_gru_step_backward_gradients():
 
 
 def test_gru_parameter_count():
-    assert sum(p.data.size for p in GRU(100, 256).parameters()) == 274_176      # slide 57
+    assert sum(p.data.size for p in GRU(100, 256).parameters()) == 274_176      # as in the lecture
 
 
 def test_gru_gradient():
@@ -253,3 +253,45 @@ def test_clip_grad_norm_is_in_place():
     clip_grad_norm_(params, 5.0)
     assert params[0].grad is grad, "modify p.grad in place (p.grad *= ...), do not replace it"
     assert np.allclose(grad, [3.0, 4.0])
+
+
+# --- Bidirectional (Lab 11) ------------------------------------------------
+
+def test_bidirectional_shape_and_parameters():
+    layer = Bidirectional(LSTM, 3, 4)
+    assert layer(np.zeros((2, 6, 3))).shape == (2, 6, 8)
+    assert len(layer.parameters()) == 6
+    assert sum(p.data.size for p in layer.parameters()) == 2 * sum(p.data.size for p in LSTM(3, 4).parameters())
+
+
+def test_bidirectional_halves_are_the_two_directions():
+    rng = np.random.default_rng(20)
+    layer = Bidirectional(RNN, 3, 4)
+    _randomize(layer, rng)
+    x = rng.normal(size=(2, 5, 3))
+    out = layer(x)
+    assert np.allclose(out[:, :, :4], layer.forward_layer(x)), "first half: forward_layer on x"
+    assert np.allclose(out[:, :, 4:], layer.backward_layer(x[:, ::-1])[:, ::-1]), \
+        "second half: backward_layer on the reversed x, put back in the original order"
+
+
+def test_bidirectional_dependencies():
+    rng = np.random.default_rng(21)
+    layer = Bidirectional(LSTM, 3, 4)
+    _randomize(layer, rng)
+    x = rng.normal(size=(1, 6, 3))
+    out = layer(x)
+    x2 = x.copy()
+    x2[:, 2] += 1.0                                            # change step 2 only
+    out2 = layer(x2)
+    assert np.allclose(out2[:, :2, :4], out[:, :2, :4]), "forward half before step 2 must not change"
+    assert np.allclose(out2[:, 3:, 4:], out[:, 3:, 4:]), "backward half after step 2 must not change"
+    assert not np.allclose(out2[:, 0, 4:], out[:, 0, 4:]), "backward half at step 0 has read step 2"
+
+
+def test_bidirectional_gradient():
+    rng = np.random.default_rng(22)
+    for cell in (RNN, LSTM, GRU):
+        layer = Bidirectional(cell, 3, 4)
+        _randomize(layer, rng)
+        check_module(layer, rng.normal(size=(2, 5, 3)))

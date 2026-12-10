@@ -1,9 +1,12 @@
+import itertools
+
 import numpy as np
 
-from minitorch.layer import BatchNorm1d, Linear, Perceptron, RandomProjection, ReLU, Residual, Sequential, Sigmoid
+from minitorch.layer import (BatchNorm1d, BatchNorm2d, Conv2d, FeatureMapToSequence, Linear, Perceptron,
+                             RandomProjection, ReLU, Residual, Sequential, Sigmoid)
 from minitorch.loss import MSELoss
 from minitorch.module import Module, Parameter
-from minitorch.utils import check_model, check_module
+from minitorch.utils import check_model, check_module, col2im, im2col
 
 
 # --- Sigmoid ---------------------------------------------------------------
@@ -249,6 +252,96 @@ def test_residual_parameters_are_the_wrapped_modules():
 def test_residual_gradient():
     np.random.seed(0)
     check_module(Residual(Sequential(Linear(5, 5), ReLU())), np.random.randn(4, 5))
+
+
+# --- Strided convolution (Lab 11, provided) --------------------------------
+
+def _naive_conv(x, weight, bias, pad, stride):
+    xp = np.pad(x, ((0, 0), (0, 0), (pad, pad), (pad, pad)))
+    F, _, k, _ = weight.shape
+    H_out = (x.shape[2] + 2 * pad - k) // stride + 1
+    W_out = (x.shape[3] + 2 * pad - k) // stride + 1
+    out = np.zeros((x.shape[0], F, H_out, W_out))
+    for n, f, i, j in itertools.product(range(x.shape[0]), range(F), range(H_out), range(W_out)):
+        window = xp[n, :, i * stride:i * stride + k, j * stride:j * stride + k]
+        out[n, f, i, j] = np.sum(window * weight[f]) + bias[f]
+    return out
+
+
+def test_im2col_col2im_with_stride_are_adjoint():
+    # col2im is the transpose of im2col: <im2col(x), c> = <x, col2im(c)>
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(2, 3, 7, 8))
+    cols = im2col(x, 3, pad=1, stride=2)
+    assert cols.shape == (2 * 4 * 4, 27)
+    c = rng.normal(size=cols.shape)
+    assert np.isclose(np.sum(cols * c), np.sum(x * col2im(c, x.shape, 3, pad=1, stride=2)))
+
+
+def test_conv2d_stride_forward():
+    rng = np.random.default_rng(1)
+    for shape, pad, stride in [((2, 2, 7, 9), 1, 2), ((1, 3, 8, 8), 0, 2), ((2, 1, 6, 5), 1, 1), ((1, 2, 9, 9), 1, 3)]:
+        conv = Conv2d(shape[1], 4, 3, padding=pad, stride=stride)
+        x = rng.normal(size=shape)
+        assert np.allclose(conv(x), _naive_conv(x, conv.weight.data, conv.bias.data, pad, stride))
+
+
+def test_conv2d_stride_halves_the_size():
+    out = Conv2d(1, 16, 3, padding=1, stride=2)(np.zeros((2, 1, 40, 201)))
+    assert out.shape == (2, 16, 20, 101)
+
+
+def test_conv2d_stride_gradient():
+    rng = np.random.default_rng(2)
+    check_module(Conv2d(2, 3, 3, padding=1, stride=2), rng.normal(size=(2, 2, 7, 6)))
+
+
+# --- BatchNorm2d (Lab 11, provided) ----------------------------------------
+
+def test_batchnorm2d_normalizes_each_channel():
+    rng = np.random.default_rng(3)
+    x = rng.normal(loc=[[[5.0]], [[-2.0]], [[0.5]]], scale=[[[3.0]], [[0.5]], [[1.0]]], size=(8, 3, 4, 5))
+    out = BatchNorm2d(3)(x)
+    assert out.shape == x.shape
+    assert np.allclose(out.mean(axis=(0, 2, 3)), 0, atol=1e-7)
+    assert np.allclose(out.var(axis=(0, 2, 3)), 1, atol=1e-3)
+
+
+def test_batchnorm2d_eval_uses_running_statistics():
+    rng = np.random.default_rng(4)
+    bn = BatchNorm2d(2)
+    for _ in range(50):
+        bn(rng.normal(loc=3.0, size=(4, 2, 3, 3)))
+    bn.eval()
+    one = rng.normal(loc=3.0, size=(1, 2, 3, 3))
+    assert np.allclose(bn(one), bn(np.concatenate([one, one + 10]))[:1]), "eval output must not depend on the batch"
+    assert len(bn.buffers()) == 2
+
+
+def test_batchnorm2d_gradient():
+    rng = np.random.default_rng(5)
+    bn = BatchNorm2d(3)
+    bn.bn.weight.data[...] = rng.normal(size=3)
+    check_module(bn, rng.normal(size=(4, 3, 2, 3)))
+
+
+# --- FeatureMapToSequence (Lab 11) -----------------------------------------
+
+def test_feature_map_to_sequence_shape():
+    assert FeatureMapToSequence()(np.zeros((2, 32, 20, 50))).shape == (2, 50, 640)
+
+
+def test_feature_map_to_sequence_keeps_time_steps_apart():
+    N, C, F, T = 2, 3, 4, 5
+    x = np.random.default_rng(6).normal(size=(N, C, F, T))
+    out = FeatureMapToSequence()(x)
+    for t in range(T):
+        assert np.allclose(out[:, t], x[:, :, :, t].reshape(N, C * F)), (
+            f"step {t} must hold column {t} of every channel, channel first: move the time axis before reshaping")
+
+
+def test_feature_map_to_sequence_gradient():
+    check_module(FeatureMapToSequence(), np.random.default_rng(7).normal(size=(2, 3, 4, 5)))
 
 
 # --- Perceptron ---

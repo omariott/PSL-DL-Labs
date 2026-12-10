@@ -7,6 +7,11 @@ import numpy as np
 
 EMNIST_PATH = Path(__file__).resolve().parent.parent / "data" / "emnist.npz"
 NAMES_PATH = Path(__file__).resolve().parent.parent / "data" / "names.txt"
+FSDD_PATH = Path(__file__).resolve().parent.parent / "data" / "fsdd.npz"
+
+FSDD_SAMPLE_RATE = 8000
+DIGIT_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+SPEECH_CHARS = "-abcdefghijklmnopqrstuvwxyz '"      # symbol id = index in the string; id 0 ('-') is the CTC blank
 
 DATES_SRC_CHARS = " abcdefghijklmnopqrstuvwxyz0123456789,-/"    # character id = index in the string
 DATES_TGT_CHARS = "0123456789-"
@@ -152,3 +157,69 @@ def make_datetimes(n, seed=0):
         src[i] = [DATETIMES_SRC_CHARS.index(c) for c in text]
         tgt[i] = [DATETIMES_TGT_CHARS.index(c) for c in f"{y}-{m:02d}-{d:02d} {h:02d}:{mi:02d}"]
     return src, tgt
+
+
+def load_fsdd(path=FSDD_PATH):
+    """Load the Free Spoken Digit Dataset (FSDD): 3,000 recordings of the digits 0 to 9 spoken in English.
+
+    Six speakers each say every digit 50 times; the recordings are mono, at 8 kHz, and trimmed so that they
+    contain little silence. FSDD is by Zohar Jackson and contributors (github.com/Jakobovski/free-spoken-digit-dataset),
+    under the Creative Commons Attribution-ShareAlike 4.0 licence; data/fsdd.npz holds the same recordings, packed
+    into one file.
+
+    Returns a dict with:
+        'waves':         list of 3000 float arrays, the recordings, with values in [-1, 1];
+        'digits':        (3000,) int64, the digit spoken;
+        'speakers':      (3000,) int64, the speaker, an index into 'speaker_names';
+        'index':         (3000,) int64, the number of the recording, 0 to 49, for its digit and speaker;
+        'speaker_names': list of the 6 speaker names;
+        'sample_rate':   8000.
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found: put fsdd.npz in the data/ folder of the repository.")
+    with np.load(path) as f:
+        audio = f["audio"].astype(np.float32) / 32768.0
+        offsets = f["offsets"]
+        return {"waves": [audio[offsets[i]:offsets[i + 1]] for i in range(len(offsets) - 1)],
+                "digits": f["digits"], "speakers": f["speakers"], "index": f["index"],
+                "speaker_names": [str(s) for s in f["speaker_names"]], "sample_rate": int(f["sample_rate"])}
+
+
+def make_digit_sequences(n, split="train", max_digits=5, seed=0, path=FSDD_PATH):
+    """Generate n utterances of 1 to max_digits digits said in a row by one speaker, like phone numbers.
+
+    Each utterance joins recordings of FSDD from the same speaker, with a random number of digits, random
+    digits, a random loudness, short pauses of random length between the digits (sometimes none) and
+    a little background noise. split='train' only uses the recordings numbered 5 to 49 and split='test' those
+    numbered 0 to 4: the official split of FSDD, so the test utterances are made of recordings never heard
+    in training (by the same six speakers).
+
+    Returns (waves, texts): a list of n float32 waveforms at 8 kHz, and their transcripts, strings such as
+    'four one seven'.
+    """
+    data = load_fsdd(path)
+    numbers = range(5, 50) if split == "train" else range(0, 5)
+    by_key = {}                                         # (speaker, digit) -> indices of the recordings of the split
+    for i, (d, s, k) in enumerate(zip(data["digits"], data["speakers"], data["index"])):
+        if k in numbers:
+            by_key.setdefault((s, d), []).append(i)
+    rs = np.random.RandomState(seed)
+    sr = data["sample_rate"]
+    waves, texts = [], []
+    for _ in range(n):
+        speaker = rs.randint(len(data["speaker_names"]))
+        digits = rs.randint(10, size=rs.randint(1, max_digits + 1))
+        gain = rs.uniform(0.2, 0.8)
+        pieces = [np.zeros(int(rs.uniform(0.1, 0.3) * sr))]                     # silence before
+        for j, d in enumerate(digits):
+            if j > 0:
+                pieces.append(np.zeros(int(rs.uniform(0.0, 0.25) * sr)))        # pause, sometimes very short
+            w = data["waves"][by_key[(speaker, d)][rs.randint(len(by_key[(speaker, d)]))]]
+            pieces.append(w / np.abs(w).max() * gain * rs.uniform(0.8, 1.2))
+        pieces.append(np.zeros(int(rs.uniform(0.1, 0.3) * sr)))                 # silence after
+        wave = np.concatenate(pieces)
+        wave += rs.uniform(0.001, 0.004) * rs.standard_normal(len(wave))        # background noise
+        waves.append(wave.astype(np.float32))
+        texts.append(" ".join(DIGIT_WORDS[d] for d in digits))
+    return waves, texts
