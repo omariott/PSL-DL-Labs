@@ -8,6 +8,7 @@ import numpy as np
 EMNIST_PATH = Path(__file__).resolve().parent.parent / "data" / "emnist.npz"
 NAMES_PATH = Path(__file__).resolve().parent.parent / "data" / "names.txt"
 FSDD_PATH = Path(__file__).resolve().parent.parent / "data" / "fsdd.npz"
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 FSDD_SAMPLE_RATE = 8000
 DIGIT_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
@@ -223,3 +224,39 @@ def make_digit_sequences(n, split="train", max_digits=5, seed=0, path=FSDD_PATH)
         waves.append(wave.astype(np.float32))
         texts.append(" ".join(DIGIT_WORDS[d] for d in digits))
     return waves, texts
+
+
+TRANSFER_DATASETS = {
+    "cifar10": "CIFAR-10: photos of 10 classes of objects and animals (Krizhevsky, 2009)",
+    "svhn": "SVHN: house numbers from Google Street View, the digit at the center of the image (Netzer et al., 2011)",
+    "eurosat": "EuroSAT: Sentinel-2 satellite views of 10 kinds of land use, downsampled to 32 x 32 (Helber et al., 2019)",
+}
+
+
+def load_transfer_dataset(name, data_dir=DATA_DIR):
+    """Load one of the target datasets of Lab 12: 'cifar10', 'svhn' or 'eurosat'.
+
+    Each holds 500 training and 200 test images of each of its 10 classes, drawn at random from the
+    original dataset. Returns ((x_train, y_train), (x_test, y_test), classes): images as uint8 arrays of shape
+    (N, 3, 32, 32), labels as int64 arrays of shape (N,) with values in 0..9, and the list of class names.
+    """
+    path = Path(data_dir) / f"{name}.npz"
+    if name not in TRANSFER_DATASETS:
+        raise ValueError(f"unknown dataset {name!r}: choose one of {list(TRANSFER_DATASETS)}")
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found: put {name}.npz in the data/ folder of the repository.")
+    with np.load(path) as f:
+        return ((f["x_train"], f["y_train"].astype(np.int64)), (f["x_test"], f["y_test"].astype(np.int64)),
+                [str(c) for c in f["classes"]])
+
+
+def load_tiny_imagenet_val(data_dir=DATA_DIR):
+    """Load 2,000 validation images of Tiny ImageNet at 32 x 32, never seen by the pretrained ResNet.
+
+    Returns (x, y, classes): uint8 images (N, 3, 32, 32), int64 labels in 0..199, and the 200 class names.
+    """
+    path = Path(data_dir) / "tiny_imagenet_val.npz"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found: put tiny_imagenet_val.npz in the data/ folder of the repository.")
+    with np.load(path) as f:
+        return f["x_test"], f["y_test"].astype(np.int64), [str(c) for c in f["classes"]]

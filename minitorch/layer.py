@@ -105,6 +105,28 @@ class MaxPool2d(Module):
     def backward(self, grad):
         return self.mask * upsample2(grad) 
  
+class AvgPool2d(Module):
+    """Average pooling over non-overlapping kernel_size x kernel_size windows (H and W multiples of kernel_size).
+
+    (N, C, H, W) -> (N, C, H // kernel_size, W // kernel_size). With kernel_size equal to H = W, every feature map
+    is replaced by its average over all positions: global average pooling (GAP).
+    """
+
+    def __init__(self, kernel_size):
+        self.kernel_size = kernel_size
+        self.shape = None
+
+    def forward(self, x):
+        N, C, H, W = x.shape
+        k = self.kernel_size
+        self.shape = x.shape
+        return x.reshape(N, C, H // k, k, W // k, k).mean(axis=(3, 5))
+
+    def backward(self, grad):
+        """Every input of a window received 1 / k^2 of the gradient of its output."""
+        k = self.kernel_size
+        return np.repeat(np.repeat(grad, k, axis=2), k, axis=3) / (k * k)
+
 class Flatten(Module):
     def __init__(self):
         self.shape = None
@@ -302,11 +324,13 @@ class FeatureMapToSequence(Module):
 
     def forward(self, x):
         """x: (N, C, F, T). Returns an array of shape (N, T, C * F). Saves the shape of x."""
-        ...
+        N, C, F, T = self.shape = x.shape
+        return x.transpose(0, 3, 1, 2).reshape(N, T, C * F)          # (N, T, C, F), then flatten (C, F)
 
     def backward(self, grad):
         """grad: (N, T, C * F). Returns the gradient with respect to x, of shape (N, C, F, T)."""
-        ...
+        N, C, F, T = self.shape
+        return grad.reshape(N, T, C, F).transpose(0, 2, 3, 1)
 
 
 class Residual(Module):
